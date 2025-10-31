@@ -1,0 +1,698 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>ShareBox — simple client-side file/releases host</title>
+
+<!-- JSZip for zipping releases client-side -->
+<script src="https://cdn.jsdelivr.net/npm/jszip@4.1.0/dist/jszip.min.js"></script>
+
+<style>
+  :root{
+    --bg:#0f1724;--panel:#071228;--muted:#9fb0c8;--accent:#7ee7b8;
+    --card:#0b2030;--text:#e6f2ff;
+  }
+  html,body{height:100%;margin:0;font-family:system-ui,Segoe UI,Roboto,Arial;background:linear-gradient(180deg,var(--bg),#031223);color:var(--text)}
+  .app{display:grid;grid-template-columns:280px 1fr 420px;gap:12px;padding:16px;height:100vh;box-sizing:border-box}
+  .card{background:linear-gradient(180deg,var(--card),#06142a);border-radius:10px;padding:12px;border:1px solid rgba(255,255,255,0.03);box-shadow:0 8px 30px rgba(0,0,0,0.6)}
+  .left{overflow:auto}
+  .projects-list button{width:100%;text-align:left;padding:10px;margin-bottom:8px;border-radius:8px;border:1px solid rgba(255,255,255,0.02);background:transparent;color:var(--text);cursor:pointer}
+  .projects-list button.active{outline:2px solid var(--accent)}
+  .main{display:flex;flex-direction:column;gap:8px;overflow:auto}
+  .releases{display:flex;flex-direction:column;gap:6px}
+  .release{padding:8px;border-radius:8px;background:linear-gradient(180deg,#061a2b,#031122);border:1px solid rgba(255,255,255,0.02)}
+  label{display:block;font-size:13px;color:var(--muted);margin-bottom:6px}
+  input[type=text],textarea,select{width:100%;padding:8px;border-radius:8px;border:1px solid rgba(255,255,255,0.04);background:transparent;color:var(--text);box-sizing:border-box}
+  textarea{min-height:120px;resize:vertical;font-family:monospace}
+  .row{display:flex;gap:8px}
+  .row > *{flex:1}
+  .small{font-size:12px;color:var(--muted)}
+  .btn{padding:8px 12px;border-radius:8px;border:0;background:var(--accent);color:#052018;cursor:pointer}
+  .btn.ghost{background:transparent;border:1px solid rgba(255,255,255,0.04);color:var(--text)}
+  .files-list{display:flex;flex-direction:column;gap:6px;margin-top:8px}
+  .file-item{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px;border-radius:8px;border:1px solid rgba(255,255,255,0.03);background:linear-gradient(180deg,rgba(255,255,255,0.01),transparent)}
+  .file-item .meta{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .actions{display:flex;gap:6px}
+  .import-export{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap}
+  footer{position:fixed;left:0;right:0;bottom:8px;text-align:center;color:var(--muted);font-size:12px}
+  @media (max-width:1100px){ .app{grid-template-columns:1fr} .left{order:3} .right{order:2} .main{order:1} }
+</style>
+</head>
+<body>
+  <div class="app">
+    <!-- LEFT: Projects -->
+    <div class="card left" style="display:flex;flex-direction:column;gap:8px">
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <h3 style="margin:0">Projects</h3>
+        <button class="btn ghost" id="newProjectBtn">+ New</button>
+      </div>
+
+      <div>
+        <label class="small">Search</label>
+        <input type="text" id="searchProjects" placeholder="Filter projects by name or description">
+      </div>
+
+      <div class="projects-list" id="projectsList" style="margin-top:6px"></div>
+
+      <div style="margin-top:auto">
+        <div class="import-export">
+          <button class="btn ghost" id="exportAllBtn">Export All</button>
+          <input type="file" id="importFileInput" style="display:none" />
+          <button class="btn" id="importBtn">Import Project</button>
+        </div>
+        <div class="small" style="margin-top:8px">Tip: Export project to share with others. They can use <b>Import Project</b>.</div>
+      </div>
+    </div>
+
+    <!-- CENTER: Project / Releases -->
+    <div class="card main" id="centerCard">
+      <div id="projectEmpty">
+        <h2>Welcome to ShareBox</h2>
+        <p class="small">Create a project, add releases with files or paste code. Click a file's Download button to force-download it. Share projects by exporting a .share.json file and give it to others to import.</p>
+      </div>
+
+      <div id="projectView" style="display:none">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px">
+          <div>
+            <h2 id="projectTitle" style="margin:0"></h2>
+            <div class="small" id="projectDesc"></div>
+          </div>
+          <div style="display:flex;gap:8px">
+            <button class="btn ghost" id="exportProjectBtn">Export Project</button>
+            <button class="btn" id="newReleaseBtn">+ Release</button>
+          </div>
+        </div>
+
+        <hr style="border:none;border-top:1px solid rgba(255,255,255,0.03)">
+
+        <div id="releasesArea" class="releases"></div>
+      </div>
+    </div>
+
+    <!-- RIGHT: Create / Edit -->
+    <div class="card right" id="rightCard">
+      <div id="createProject" style="display:block">
+        <h3>Create Project</h3>
+        <label>Project name</label>
+        <input id="projName" placeholder="My Project">
+        <label>Short description</label>
+        <input id="projDesc" placeholder="Describe your project">
+        <div style="display:flex;gap:8px;margin-top:8px">
+          <button class="btn" id="createProjConfirm">Create</button>
+          <button class="btn ghost" id="cancelCreateProj">Cancel</button>
+        </div>
+      </div>
+
+      <div id="createRelease" style="display:none">
+        <h3>Create Release</h3>
+        <label>Release tag / name</label>
+        <input id="relTag" placeholder="v1.0">
+        <label>Release description</label>
+        <textarea id="relDesc" placeholder="What is new in this release"></textarea>
+
+        <label style="margin-top:8px">Add files (you may add multiple)</label>
+        <input type="file" id="fileInput" multiple />
+
+        <div style="margin:8px 0;border-top:1px dashed rgba(255,255,255,0.03);padding-top:8px">
+          <label>Add code snippet (optional)</label>
+          <input id="codeFilename" placeholder="example.py (optional)">
+          <label class="small">Paste code below</label>
+          <textarea id="codeSnippet" placeholder="// Paste code here (any language)"></textarea>
+        </div>
+
+        <div style="display:flex;gap:8px;margin-top:8px">
+          <button class="btn" id="addReleaseBtn">Upload Release</button>
+          <button class="btn ghost" id="cancelReleaseBtn">Cancel</button>
+        </div>
+      </div>
+
+      <div id="releasePreview" style="display:none">
+        <h3 class="small">Preview</h3>
+        <div id="previewArea"></div>
+      </div>
+    </div>
+  </div>
+
+  <footer>ShareBox — client-side sharing. Export to share projects with others. Downloads use forced blob downloads.</footer>
+
+<script>
+/* ============================
+   IndexedDB helpers
+   ============================ */
+const DB_NAME = 'sharebox_db_v1';
+const STORE = 'projects';
+
+function openDb(){
+  return new Promise((res, rej) => {
+    const req = indexedDB.open(DB_NAME, 1);
+    req.onupgradeneeded = e => {
+      const db = e.target.result;
+      if(!db.objectStoreNames.contains(STORE)){
+        const os = db.createObjectStore(STORE, { keyPath: 'id' });
+        os.createIndex('name', 'name', { unique: false });
+      }
+    };
+    req.onsuccess = e => res(e.target.result);
+    req.onerror = e => rej(e.target.error);
+  });
+}
+
+async function dbPut(project){
+  const db = await openDb();
+  return new Promise((res, rej) => {
+    const tx = db.transaction(STORE, 'readwrite');
+    const store = tx.objectStore(STORE);
+    store.put(project);
+    tx.oncomplete = () => res(true);
+    tx.onerror = e => rej(e.target.error);
+  });
+}
+
+async function dbGetAll(){
+  const db = await openDb();
+  return new Promise((res, rej) => {
+    const tx = db.transaction(STORE, 'readonly');
+    const store = tx.objectStore(STORE);
+    const req = store.getAll();
+    req.onsuccess = () => res(req.result || []);
+    req.onerror = e => rej(e.target.error);
+  });
+}
+
+async function dbGet(id){
+  const db = await openDb();
+  return new Promise((res, rej) => {
+    const tx = db.transaction(STORE, 'readonly');
+    const store = tx.objectStore(STORE);
+    const req = store.get(id);
+    req.onsuccess = () => res(req.result);
+    req.onerror = e => rej(e.target.error);
+  });
+}
+
+async function dbDelete(id){
+  const db = await openDb();
+  return new Promise((res, rej) => {
+    const tx = db.transaction(STORE, 'readwrite');
+    const store = tx.objectStore(STORE);
+    store.delete(id);
+    tx.oncomplete = () => res(true);
+    tx.onerror = e => rej(e.target.error);
+  });
+}
+
+/* ============================
+   Utilities
+   ============================ */
+function uid(prefix='p') {
+  return prefix + '_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2,9);
+}
+function b2text(arrBuff){ return new TextDecoder().decode(arrBuff); }
+function text2b64(s){ return btoa(unescape(encodeURIComponent(s))); }
+function b642text(b64){ return decodeURIComponent(escape(atob(b64))); }
+
+/* ============================
+   App State & UI
+   ============================ */
+let projects = [];
+let currentProjectId = null;
+
+const projectsListEl = document.getElementById('projectsList');
+const newProjectBtn = document.getElementById('newProjectBtn');
+const createProjectPanel = document.getElementById('createProject');
+const projNameInput = document.getElementById('projName');
+const projDescInput = document.getElementById('projDesc');
+const createProjConfirm = document.getElementById('createProjConfirm');
+const cancelCreateProj = document.getElementById('cancelCreateProj');
+
+const projectView = document.getElementById('projectView');
+const projectEmpty = document.getElementById('projectEmpty');
+const projectTitle = document.getElementById('projectTitle');
+const projectDesc = document.getElementById('projectDesc');
+const releasesArea = document.getElementById('releasesArea');
+const newReleaseBtn = document.getElementById('newReleaseBtn');
+const exportProjectBtn = document.getElementById('exportProjectBtn');
+
+const createReleasePanel = document.getElementById('createRelease');
+const relTag = document.getElementById('relTag');
+const relDesc = document.getElementById('relDesc');
+const fileInput = document.getElementById('fileInput');
+const codeFilename = document.getElementById('codeFilename');
+const codeSnippet = document.getElementById('codeSnippet');
+const addReleaseBtn = document.getElementById('addReleaseBtn');
+const cancelReleaseBtn = document.getElementById('cancelReleaseBtn');
+
+const previewArea = document.getElementById('previewArea');
+const releasePreviewPanel = document.getElementById('releasePreview');
+
+const exportAllBtn = document.getElementById('exportAllBtn');
+const importBtn = document.getElementById('importBtn');
+const importFileInput = document.getElementById('importFileInput');
+const searchProjects = document.getElementById('searchProjects');
+
+/* ============================
+   Startup
+   ============================ */
+async function loadProjects(){
+  projects = await dbGetAll();
+  renderProjectsList();
+  if(projects.length) {
+    // auto-select first project
+    if(!currentProjectId) currentProjectId = projects[0].id;
+    showProject(currentProjectId);
+  } else {
+    showEmpty();
+  }
+}
+loadProjects();
+
+/* ============================
+   Projects UI
+   ============================ */
+function renderProjectsList(filter=''){
+  projectsListEl.innerHTML = '';
+  const q = filter.trim().toLowerCase();
+  const list = projects.filter(p => !q || (p.name + ' ' + (p.description||'')).toLowerCase().includes(q));
+  for(const p of list){
+    const btn = document.createElement('button');
+    btn.textContent = p.name;
+    btn.title = p.description || '';
+    btn.className = (p.id === currentProjectId) ? 'active' : '';
+    btn.onclick = () => { currentProjectId = p.id; showProject(p.id); renderProjectsList(searchProjects.value); };
+    projectsListEl.appendChild(btn);
+  }
+}
+
+newProjectBtn.addEventListener('click', ()=> {
+  createProjectPanel.style.display = 'block';
+  createReleasePanel.style.display = 'none';
+  releasePreviewPanel.style.display = 'none';
+});
+
+createProjConfirm.addEventListener('click', async ()=>{
+  const name = projNameInput.value.trim();
+  if(!name){ alert('Project name required'); return; }
+  const desc = projDescInput.value.trim();
+  const project = {
+    id: uid('proj'),
+    name,
+    description: desc,
+    createdAt: Date.now(),
+    releases: []
+  };
+  projects.unshift(project);
+  await dbPut(project);
+  projNameInput.value=''; projDescInput.value='';
+  currentProjectId = project.id;
+  renderProjectsList();
+  showProject(currentProjectId);
+  createProjectPanel.style.display='none';
+});
+
+cancelCreateProj.addEventListener('click', ()=>{
+  projNameInput.value=''; projDescInput.value='';
+  createProjectPanel.style.display='none';
+});
+
+function showEmpty(){
+  projectEmpty.style.display = 'block';
+  projectView.style.display = 'none';
+}
+
+async function showProject(id){
+  const proj = await dbGet(id);
+  if(!proj){ showEmpty(); return; }
+  projectEmpty.style.display = 'none';
+  projectView.style.display = 'block';
+  projectTitle.textContent = proj.name;
+  projectDesc.textContent = proj.description || '';
+  renderReleases(proj);
+}
+
+/* ============================
+   Releases UI
+   ============================ */
+function renderReleases(proj){
+  releasesArea.innerHTML = '';
+  if(!proj.releases || proj.releases.length === 0){
+    releasesArea.innerHTML = '<div class="small">No releases yet. Click "New Release" to add files or code.</div>';
+    return;
+  }
+  for(const rel of proj.releases.slice().reverse()){
+    const r = document.createElement('div'); r.className = 'release';
+    r.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center"><div>
+      <strong>${escapeHtml(rel.tag)}</strong> <span class="small">— ${new Date(rel.createdAt).toLocaleString()}</span>
+      <div class="small" style="margin-top:6px">${escapeHtml(rel.description||'')}</div>
+    </div>
+    <div style="display:flex;gap:8px">
+      <button class="btn ghost" data-rel-id="${rel.id}" onclick="downloadReleaseZip(event)">Download ZIP</button>
+      <button class="btn ghost" data-rel-id="${rel.id}" onclick="showReleaseDetails(event)">Open</button>
+    </div></div>`;
+
+    // files brief
+    const filesWrap = document.createElement('div'); filesWrap.style.marginTop='8px';
+    if(rel.files && rel.files.length){
+      for(const f of rel.files){
+        const fileEl = document.createElement('div'); fileEl.className='file-item';
+        const meta = document.createElement('div'); meta.className='meta';
+        meta.innerHTML = `<div style="font-weight:600">${escapeHtml(f.name)}</div><div class="small">${escapeHtml(f.mime||'')}</div>`;
+        const actions = document.createElement('div'); actions.className='actions';
+        const dl = document.createElement('button'); dl.className='btn'; dl.textContent='Download'; dl.onclick = () => downloadFileBlob(f);
+        const info = document.createElement('button'); info.className='btn ghost'; info.textContent='Info'; info.onclick = () => alert(JSON.stringify({ name:f.name, size:f.size, mime:f.mime }, null, 2));
+        actions.appendChild(dl); actions.appendChild(info);
+        fileEl.appendChild(meta); fileEl.appendChild(actions);
+        filesWrap.appendChild(fileEl);
+      }
+    } else {
+      filesWrap.innerHTML = '<div class="small">No files in this release.</div>';
+    }
+    r.appendChild(filesWrap);
+    releasesArea.appendChild(r);
+  }
+}
+
+/* ============================
+   New Release flow
+   ============================ */
+newReleaseBtn.addEventListener('click', ()=> {
+  createReleasePanel.style.display='block';
+  createProjectPanel.style.display='none';
+  releasePreviewPanel.style.display='none';
+});
+
+cancelReleaseBtn.addEventListener('click', ()=> {
+  resetReleaseForm();
+});
+
+function resetReleaseForm(){
+  relTag.value=''; relDesc.value=''; fileInput.value=''; codeFilename.value=''; codeSnippet.value='';
+  createReleasePanel.style.display='none';
+  releasePreviewPanel.style.display='none';
+}
+
+addReleaseBtn.addEventListener('click', async ()=>{
+  const tag = relTag.value.trim() || ('release-' + Date.now());
+  const desc = relDesc.value.trim();
+  const files = [];
+
+  // read uploaded files
+  const fList = Array.from(fileInput.files || []);
+  for(const f of fList){
+    // using File directly; we'll store as blob
+    files.push({ id: uid('f'), name: f.name, size: f.size, mime: f.type||'application/octet-stream', blob: f });
+  }
+
+  // add code snippet as a virtual file if provided
+  const codeText = codeSnippet.value;
+  if(codeText && codeText.trim()){
+    const fname = codeFilename.value.trim() || ('snippet-' + Date.now() + '.txt');
+    const blob = new Blob([codeText], { type: 'text/plain;charset=utf-8' });
+    files.push({ id: uid('f'), name: fname, size: codeText.length, mime: 'text/plain', blob });
+  }
+
+  if(files.length === 0){
+    if(!confirm('You are creating a release with no files. Continue?')) return;
+  }
+
+  const project = await dbGet(currentProjectId);
+  if(!project){ alert('No project selected'); return; }
+
+  const release = {
+    id: uid('rel'),
+    tag,
+    description: desc,
+    createdAt: Date.now(),
+    files: files.map(f => ({ id: f.id, name: f.name, size: f.size, mime: f.mime })) // store metadata; blobs stored in a separate storage map below
+  };
+
+  // We'll store blobs in an auxiliary map inside project (keeps everything in one object for easy export)
+  // Attach blobs to a project._blobs map keyed by file id
+  project._blobs = project._blobs || {};
+  for(const f of files){
+    project._blobs[f.id] = f.blob; // Blob or File object
+  }
+
+  project.releases = project.releases || [];
+  project.releases.push(release);
+  await dbPut(project);
+
+  // update local state
+  projects = await dbGetAll();
+  showProject(project.id);
+  renderProjectsList(searchProjects.value);
+  resetReleaseForm();
+  alert('Release uploaded to project.');
+});
+
+/* ============================
+   Download single file (force)
+   ============================ */
+function downloadFileBlob(fileMeta){
+  (async ()=>{
+    // find file blob in current project
+    if(!currentProjectId) return alert('No project selected');
+    const project = await dbGet(currentProjectId);
+    if(!project || !project._blobs) return alert('File content not available (corrupt).');
+    const blob = project._blobs[fileMeta.id];
+    if(!blob) return alert('File content missing.');
+    // ensure blob object (might be stored as a File/Blob)
+    const b = blob instanceof Blob ? blob : new Blob([blob], { type: fileMeta.mime || 'application/octet-stream' });
+    // create object URL and trigger download
+    const url = URL.createObjectURL(b);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileMeta.name || 'download.bin';
+    // For iOS Safari compatibility: set target _blank
+    a.target = '_blank';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(()=> {
+      a.remove();
+      URL.revokeObjectURL(url);
+    }, 1500);
+  })();
+}
+
+/* ============================
+   Show release details
+   ============================ */
+window.showReleaseDetails = async function(ev){
+  const relId = ev.currentTarget.getAttribute('data-rel-id');
+  if(!relId) return;
+  const proj = await dbGet(currentProjectId);
+  const rel = (proj.releases || []).find(r=>r.id===relId);
+  if(!rel) return;
+  releasePreviewPanel.style.display='block';
+  previewArea.innerHTML = `<h4 style="margin:0">${escapeHtml(rel.tag)}</h4><div class="small" style="margin-top:6px">${escapeHtml(rel.description||'')}</div>`;
+  const files = rel.files || [];
+  const list = document.createElement('div'); list.style.marginTop='8px';
+  if(files.length===0) list.innerHTML = '<div class="small">No files</div>';
+  for(const f of files){
+    const fi = document.createElement('div'); fi.className='file-item';
+    fi.innerHTML = `<div class="meta"><div style="font-weight:600">${escapeHtml(f.name)}</div><div class="small">${escapeHtml(f.mime || '')} • ${f.size} bytes</div></div>`;
+    const actions = document.createElement('div'); actions.className='actions';
+    const dl = document.createElement('button'); dl.className='btn'; dl.textContent='Download'; dl.onclick = () => downloadFileBlob(f);
+    const inspect = document.createElement('button'); inspect.className='btn ghost'; inspect.textContent='Inspect'; inspect.onclick = async ()=>{
+      const project = await dbGet(currentProjectId);
+      const blob = project._blobs && project._blobs[f.id];
+      if(!blob) return alert('Missing file content');
+      // try to show small text preview if text
+      if((f.mime||'').startsWith('text') || f.name.match(/\.(txt|md|js|py|html|css|json|xml|csv|log)$/i)){
+        const ab = await blob.arrayBuffer();
+        const txt = b2text(ab).slice(0, 20000);
+        const w = window.open('', '_blank');
+        w.document.write('<pre style="white-space:pre-wrap;margin:10px;font-family:monospace">'+escapeHtml(txt)+'</pre>');
+      } else {
+        alert('Binary file — use Download to open with a local app.');
+      }
+    };
+    actions.appendChild(dl); actions.appendChild(inspect);
+    fi.appendChild(actions);
+    list.appendChild(fi);
+  }
+  previewArea.appendChild(list);
+};
+
+/* ============================
+   Download release as ZIP (client-side via JSZip)
+   ============================ */
+window.downloadReleaseZip = async function(ev){
+  const relId = ev.currentTarget.getAttribute('data-rel-id');
+  if(!relId) return;
+  const proj = await dbGet(currentProjectId);
+  const rel = proj.releases.find(r=>r.id===relId);
+  if(!rel) return alert('Release not found.');
+  const files = rel.files || [];
+  if(files.length === 0) return alert('No files to zip.');
+  // Use JSZip if available
+  if(typeof JSZip !== 'undefined'){
+    const zip = new JSZip();
+    for(const f of files){
+      const blob = proj._blobs && proj._blobs[f.id];
+      if(!blob) continue;
+      zip.file(f.name, blob);
+    }
+    const content = await zip.generateAsync({ type: 'blob' });
+    const fname = `${proj.name.replace(/\s+/g,'_')}-${rel.tag}.zip`;
+    const url = URL.createObjectURL(content);
+    const a = document.createElement('a'); a.href = url; a.download = fname; a.style.display='none'; a.target='_blank';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(()=>{ a.remove(); URL.revokeObjectURL(url); }, 2000);
+  } else {
+    // fallback: download files one-by-one
+    if(!confirm('JSZip not available. Download files one-by-one instead?')) return;
+    for(const f of files) downloadFileBlob(f);
+  }
+};
+
+/* ============================
+   Export / Import projects (share file)
+   ============================ */
+exportProjectBtn.addEventListener('click', async ()=>{
+  if(!currentProjectId) return alert('No project selected');
+  const proj = await dbGet(currentProjectId);
+  if(!proj) return alert('Project missing');
+  // Build an export object with base64-encoded files
+  const exportObj = { meta: { id: proj.id, name: proj.name, description: proj.description, createdAt: proj.createdAt }, releases: [] };
+  for(const rel of proj.releases || []){
+    const relOut = { id: rel.id, tag: rel.tag, description: rel.description, createdAt: rel.createdAt, files: [] };
+    for(const f of rel.files || []){
+      const blob = proj._blobs && proj._blobs[f.id];
+      if(!blob) continue;
+      const ab = await blob.arrayBuffer();
+      const b64 = arrayBufferToBase64(ab);
+      relOut.files.push({ id: f.id, name: f.name, mime: f.mime, size: f.size, b64 });
+    }
+    exportObj.releases.push(relOut);
+  }
+  const json = JSON.stringify(exportObj);
+  const blob = new Blob([json], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${proj.name.replace(/\s+/g,'_')}.share.json`;
+  a.target='_blank';
+  document.body.appendChild(a); a.click();
+  setTimeout(()=>{ a.remove(); URL.revokeObjectURL(url); }, 1500);
+});
+
+exportAllBtn.addEventListener('click', async ()=>{
+  const all = await dbGetAll();
+  const exportAll = { exportedAt: Date.now(), projects: [] };
+  for(const p of all){
+    const po = { id: p.id, name: p.name, description: p.description, createdAt: p.createdAt, releases: [] };
+    for(const rel of p.releases || []){
+      const ro = { id: rel.id, tag: rel.tag, description: rel.description, createdAt: rel.createdAt, files: [] };
+      for(const f of rel.files || []){
+        const blob = p._blobs && p._blobs[f.id];
+        if(!blob) continue;
+        const ab = await blob.arrayBuffer();
+        ro.files.push({ id: f.id, name: f.name, mime: f.mime, size: f.size, b64: arrayBufferToBase64(ab) });
+      }
+      po.releases.push(ro);
+    }
+    exportAll.projects.push(po);
+  }
+  const json = JSON.stringify(exportAll);
+  const blob = new Blob([json], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a'); a.href = url; a.download = `sharebox_all_export_${Date.now()}.json`; a.target='_blank';
+  document.body.appendChild(a); a.click();
+  setTimeout(()=>{ a.remove(); URL.revokeObjectURL(url); }, 1500);
+});
+
+importBtn.addEventListener('click', ()=> importFileInput.click());
+importFileInput.addEventListener('change', async (e) => {
+  const f = e.target.files[0];
+  if(!f) return;
+  try{
+    const text = await f.text();
+    const parsed = JSON.parse(text);
+    // detect structure: single project export vs all export
+    if(parsed.meta && parsed.releases){
+      // single project
+      const proj = { id: parsed.meta.id || uid('proj'), name: parsed.meta.name || 'Imported', description: parsed.meta.description || '', createdAt: parsed.meta.createdAt || Date.now(), releases: [], _blobs: {} };
+      for(const rel of parsed.releases || []){
+        const ro = { id: rel.id || uid('rel'), tag: rel.tag || 'imported', description: rel.description, createdAt: rel.createdAt || Date.now(), files: [] };
+        for(const fobj of rel.files || []){
+          ro.files.push({ id: fobj.id || uid('f'), name: fobj.name, mime: fobj.mime, size: fobj.size });
+          proj._blobs[fobj.id] = base64ToBlob(fobj.b64, fobj.mime);
+        }
+        proj.releases.push(ro);
+      }
+      projects.unshift(proj);
+      await dbPut(proj);
+      await loadProjects();
+      alert('Project imported.');
+    } else if(parsed.projects){
+      // all export
+      for(const p of parsed.projects || []){
+        const proj = { id: p.id || uid('proj'), name: p.name || 'Imported', description: p.description || '', createdAt: p.createdAt || Date.now(), releases: [], _blobs: {} };
+        for(const rel of p.releases || []){
+          const ro = { id: rel.id || uid('rel'), tag: rel.tag || 'imported', description: rel.description, createdAt: rel.createdAt || Date.now(), files: [] };
+          for(const fobj of rel.files || []){
+            ro.files.push({ id: fobj.id || uid('f'), name: fobj.name, mime: fobj.mime, size: fobj.size });
+            proj._blobs[fobj.id] = base64ToBlob(fobj.b64, fobj.mime);
+          }
+          proj.releases.push(ro);
+        }
+        projects.unshift(proj);
+        await dbPut(proj);
+      }
+      await loadProjects();
+      alert('Import complete.');
+    } else {
+      alert('Unrecognized import file format.');
+    }
+  }catch(err){
+    alert('Import failed: ' + err);
+  } finally {
+    importFileInput.value = '';
+  }
+});
+
+/* ============================
+   Helpers for base64 / blobs
+   ============================ */
+function arrayBufferToBase64(buffer){
+  let binary = '';
+  const bytes = new Uint8Array(buffer);
+  const len = bytes.byteLength;
+  for(let i=0;i<len;i++) binary += String.fromCharCode(bytes[i]);
+  return btoa(binary);
+}
+function base64ToBlob(b64, mime){
+  const binary = atob(b64);
+  const len = binary.length;
+  const ab = new Uint8Array(len);
+  for(let i=0;i<len;i++) ab[i] = binary.charCodeAt(i);
+  return new Blob([ab], { type: mime || 'application/octet-stream' });
+}
+
+/* ============================
+   Small helpers
+   ============================ */
+function escapeHtml(s){ if(!s) return ''; return s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;'); }
+
+/* ============================
+   Search hook
+   ============================ */
+searchProjects.addEventListener('input', (e)=>{
+  renderProjectsList(e.target.value);
+});
+
+/* ============================
+   Init: UI glue when DB changed
+   ============================ */
+(async ()=>{
+  // Refresh projects list on load
+  projects = await dbGetAll();
+  renderProjectsList();
+  if(projects.length) { currentProjectId = projects[0].id; showProject(currentProjectId); }
+})();
+
+</script>
+</body>
+</html>
